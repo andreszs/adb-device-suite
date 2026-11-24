@@ -4,16 +4,20 @@ All notable changes to ADB Device Suite will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- When a newer version is published, the app offers to update now and opens the Microsoft Store listing, where the Store installs it. The check also runs silently at startup and stays quiet when no update exists or the check fails.
+
 ### Changed
+
+- The status-bar update action is now "Update" and opens the Microsoft Store instead of a GitHub download page.
+- The release workflow publishes a source-only GitHub release whose tag must match `package.json`, instead of building installers that were never distributed.
 
 - The `adb devices` fallback probe now runs every five seconds and only while `adb track-devices` is unavailable, instead of every second.
 - Concurrent device snapshots and ADB discovery share one in-flight request, and actions no longer trigger a redundant renderer refresh.
 - Expired device metadata is shown from cache while it refreshes in the background, so a slow device no longer delays the whole device list.
 - Devices connected over both USB and Wi-Fi read battery and metadata once, through USB.
 - The charging animation moves with GPU-composited transforms instead of re-laying out the card on every frame.
-
-- When a newer version is published, the app offers to update and opens the Microsoft Store listing, where the Store installs it. The check also runs silently at startup.
-- The release workflow publishes a source-only GitHub release that matches the Store version, instead of building unused installers.
 
 ### Fixed
 

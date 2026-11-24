@@ -43,3 +43,7 @@ Thumbs.db
 Desktop.ini
 .idea/
 .vscode/
+
+# Claude Code local state (worktrees and per-machine settings)
+.claude/worktrees/
+.claude/settings.local.json
