@@ -101,14 +101,9 @@ npm run dist:store # create the Windows Store package
 
 ## Packaging and releases
 
-Pushing a version tag such as `v0.1.0` runs the release workflow for:
+ADB Device Suite is distributed only through the [Microsoft Store](https://apps.microsoft.com/detail/9NWW56PZ06CP). Build the Store package with `npm run dist:store` and submit the resulting `.appx` through Partner Center. The package uses the identity reserved for ADB Device Suite, and Microsoft signs it during Store certification.
 
-- Windows x64 (`.exe` installer)
-- Microsoft Store x64 (`.appx`, accepted by the Store's MSIX submission flow)
-- macOS Apple Silicon (`.dmg`)
-- macOS Intel (`.dmg`)
-
-The Store package uses the identity reserved for ADB Device Suite in Partner Center. Microsoft signs it during Store certification, so no separate Windows code-signing certificate is required. The standalone Windows installer remains unsigned, and macOS builds should be signed and notarized before they are promoted as stable downloads.
+Once a version is live in the Store, push its tag (for example `v0.1.6`, matching `package.json`). The release workflow runs the tests and publishes a GitHub release that contains only the source code. The in-app **Check for updates** action compares the installed version with that latest GitHub release and opens the Store listing when a newer version is available.
 
 ## Security
 

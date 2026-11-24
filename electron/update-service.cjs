@@ -1,5 +1,13 @@
 const RELEASES_ENDPOINT = "https://api.github.com/repos/andreszs/adb-device-suite/releases/latest";
-const RELEASES_PAGE = "https://github.com/andreszs/adb-device-suite/releases";
+// The application is distributed only through the Microsoft Store. GitHub releases carry
+// source code and the version number; updates are always installed from the Store.
+const STORE_PRODUCT_ID = "9NWW56PZ06CP";
+const STORE_APP_URL = `ms-windows-store://pdp/?productid=${STORE_PRODUCT_ID}`;
+const STORE_WEB_URL = `https://apps.microsoft.com/detail/${STORE_PRODUCT_ID}`;
+
+function storeUrl(platform = process.platform) {
+  return platform === "win32" ? STORE_APP_URL : STORE_WEB_URL;
+}
 
 function parseVersion(value) {
   const match = String(value || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
@@ -72,9 +80,7 @@ async function checkForUpdates(currentVersion, options = {}) {
     const comparison = compareVersions(latestVersion, currentVersion);
     if (comparison === null) return unavailable(currentVersion);
 
-    const releaseUrl = typeof release.html_url === "string" && release.html_url.startsWith(`${RELEASES_PAGE}/`)
-      ? release.html_url
-      : RELEASES_PAGE;
+    const releaseUrl = storeUrl(options.platform);
     if (comparison > 0) {
       return {
         status: "available",
@@ -98,4 +104,4 @@ async function checkForUpdates(currentVersion, options = {}) {
   }
 }
 
-module.exports = { checkForUpdates, compareVersions, parseVersion };
+module.exports = { STORE_APP_URL, STORE_WEB_URL, checkForUpdates, compareVersions, parseVersion, storeUrl };

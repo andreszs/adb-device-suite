@@ -9,7 +9,7 @@ const {
   metadataFor,
   serviceMatchesConnection,
 } = require("./reconnect-manager.cjs");
-const { checkForUpdates } = require("./update-service.cjs");
+const { STORE_APP_URL, checkForUpdates } = require("./update-service.cjs");
 const Store = require("./store.cjs");
 const { resolveLanguage } = require("./language.cjs");
 
@@ -508,8 +508,12 @@ function registerIpc() {
   });
 
   ipcMain.handle("app:open-external", async (_event, rawUrl) => {
+    if (rawUrl === STORE_APP_URL) {
+      await shell.openExternal(STORE_APP_URL);
+      return;
+    }
     const url = new URL(rawUrl);
-    const allowedHosts = new Set(["developer.android.com", "github.com"]);
+    const allowedHosts = new Set(["apps.microsoft.com", "developer.android.com", "github.com"]);
     if (url.protocol !== "https:" || !allowedHosts.has(url.hostname)) {
       throw new Error("This link is not allowed.");
     }

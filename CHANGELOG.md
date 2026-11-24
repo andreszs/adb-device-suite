@@ -12,6 +12,9 @@ All notable changes to ADB Device Suite will be documented in this file.
 - Devices connected over both USB and Wi-Fi read battery and metadata once, through USB.
 - The charging animation moves with GPU-composited transforms instead of re-laying out the card on every frame.
 
+- When a newer version is published, the app offers to update and opens the Microsoft Store listing, where the Store installs it. The check also runs silently at startup.
+- The release workflow publishes a source-only GitHub release that matches the Store version, instead of building unused installers.
+
 ### Fixed
 
 - The device tracker restarts after a spawn error instead of stopping silently.

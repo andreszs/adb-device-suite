@@ -999,6 +999,36 @@ function AdbControls({
   );
 }
 
+function UpdateModal({
+  update,
+  onLater,
+  onUpdate,
+}: {
+  update: UpdateCheckResult;
+  onLater: () => void;
+  onUpdate: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onLater}>
+      <section aria-labelledby="update-modal-title" aria-modal="true" className="modal update-modal" role="dialog" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <span className="eyebrow">{t("update.eyebrow")}</span>
+            <h2 id="update-modal-title">{t("update.title", { version: update.latestVersion })}</h2>
+          </div>
+          <button aria-label={t("common.close")} className="icon-button" onClick={onLater} title={t("update.later")} type="button"><Icons.Close /></button>
+        </div>
+        <p className="form-help">{t("update.description", { current: update.currentVersion, version: update.latestVersion })}</p>
+        <div className="modal-actions">
+          <button className="button text" onClick={onLater} title={t("update.laterTooltip")} type="button">{t("update.later")}</button>
+          <button autoFocus className="button primary" onClick={onUpdate} title={t("footer.downloadTooltip", { version: update.latestVersion })} type="button">{t("update.now")}</button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function SettingsModal({
   adbPath,
   busy,
@@ -1065,6 +1095,7 @@ export default function App() {
   const { i18n, t } = useTranslation();
   const [appVersion, setAppVersion] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateOfferOpen, setUpdateOfferOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<AdbSnapshot>(EMPTY_SNAPSHOT);
   const [settings, setSettings] = useState<AppSettings>(EMPTY_SETTINGS);
   const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference);
@@ -1136,6 +1167,19 @@ export default function App() {
       removeSettingsListener();
     };
   }, [t]);
+
+  // Silent check at startup: offer the update only when one exists, never report failures.
+  useEffect(() => {
+    let cancelled = false;
+    window.adbSuite.checkForUpdates()
+      .then((result) => {
+        if (cancelled || result.status !== "available") return;
+        setAvailableUpdate(result);
+        setUpdateOfferOpen(true);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = i18n.resolvedLanguage || "en";
@@ -1299,6 +1343,7 @@ export default function App() {
       const result = await window.adbSuite.checkForUpdates();
       if (result.status === "available") {
         setAvailableUpdate(result);
+        setUpdateOfferOpen(true);
       } else {
         setAvailableUpdate(null);
         setToast({ type: result.status === "current" ? "success" : "error", message: result.status === "current" ? t("status.upToDate") : t("status.updateUnavailable") });
@@ -1309,6 +1354,14 @@ export default function App() {
     } finally {
       setBusy(null);
     }
+  }
+
+  // Updates are installed by the Microsoft Store itself; the app only opens its listing.
+  function openStoreForUpdate() {
+    setUpdateOfferOpen(false);
+    if (!availableUpdate?.releaseUrl) return;
+    window.adbSuite.openExternal(availableUpdate.releaseUrl)
+      .catch((error) => setToast({ type: "error", message: friendlyError(error, t) }));
   }
 
   const isEmpty = deviceGroups.length === 0;
@@ -1498,7 +1551,7 @@ export default function App() {
           {statusKind === "update" && availableUpdate?.releaseUrl && (
             <button
               className="status-action"
-              onClick={() => void window.adbSuite.openExternal(availableUpdate.releaseUrl || "")}
+              onClick={openStoreForUpdate}
               title={t("footer.downloadTooltip", { version: availableUpdate.latestVersion })}
               type="button"
             >{t("footer.download")}</button>
@@ -1543,6 +1596,14 @@ export default function App() {
           onSubmit={(endpoint, code) => action(`modal:${modal}`, () => modal === "pair"
             ? window.adbSuite.pair(endpoint, code || "")
             : window.adbSuite.connect(endpoint))}
+        />
+      )}
+
+      {updateOfferOpen && availableUpdate && (
+        <UpdateModal
+          update={availableUpdate}
+          onLater={() => setUpdateOfferOpen(false)}
+          onUpdate={openStoreForUpdate}
         />
       )}
 
