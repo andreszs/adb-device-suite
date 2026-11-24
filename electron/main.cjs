@@ -1,7 +1,7 @@
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, shell } = require("electron");
-const { AdbService } = require("./adb-service.cjs");
+const { AdbService, batteryRepresentatives, physicalDeviceKey } = require("./adb-service.cjs");
 const {
   ReconnectManager,
   isNetworkEndpoint,
@@ -18,7 +18,8 @@ if (process.platform === "win32") {
 }
 
 const FALLBACK_POLL_INTERVAL_MS = 15_000;
-const DEVICE_PROBE_INTERVAL_MS = 1_000;
+// Fallback change detection, used only while `adb track-devices` is not running.
+const DEVICE_PROBE_INTERVAL_MS = 5_000;
 const BATTERY_POLL_INTERVAL_MS = 5_000;
 
 let mainWindow;
@@ -112,18 +113,17 @@ function sameBattery(left, right) {
 async function pollBatteries() {
   if (batteryPollRunning || shuttingDown || !latestSnapshot?.adb.available) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
-  const serials = [...new Set(latestSnapshot.devices
-    .filter((device) => device.state === "device")
-    .map((device) => device.serial))];
-  if (!serials.length) return;
+  // One reading per physical device: USB and Wi-Fi transports of the same phone share it.
+  const representatives = batteryRepresentatives(latestSnapshot.devices);
+  if (!representatives.size) return;
 
   batteryPollRunning = true;
   try {
-    const results = await Promise.all(serials.map(async (serial) => {
+    const results = await Promise.all([...representatives].map(async ([key, device]) => {
       try {
-        return [serial, await adbService.battery(serial)];
+        return [key, await adbService.battery(device.serial)];
       } catch {
-        return [serial, null];
+        return [key, null];
       }
     }));
     const readings = new Map(results.filter(([, battery]) => battery));
@@ -131,7 +131,7 @@ async function pollBatteries() {
 
     let changed = false;
     const devices = latestSnapshot.devices.map((device) => {
-      const battery = readings.get(device.serial);
+      const battery = device.state === "device" ? readings.get(physicalDeviceKey(device)) : null;
       if (!battery || sameBattery(device.battery, battery)) return device;
       changed = true;
       return { ...device, battery };
@@ -236,7 +236,7 @@ function requestTrackedRefresh() {
 }
 
 async function probeDeviceTransports() {
-  if (deviceProbeRunning || shuttingDown) return;
+  if (deviceTracker || deviceProbeRunning || shuttingDown) return;
   deviceProbeRunning = true;
   try {
     const { stdout } = await adbService.run(["devices", "-l"], 3_000);
@@ -293,17 +293,21 @@ async function startDeviceTracker() {
       if (changed) requestTrackedRefresh();
     });
 
-    tracker.once("error", () => {});
-    tracker.once("exit", () => {
+    // A spawn failure may emit "error" without "exit", so both end the tracker.
+    const onTrackerEnded = () => {
       if (deviceTracker !== tracker) return;
       deviceTracker = null;
+      lastDeviceTransportList = null;
       if (!shuttingDown) {
+        void probeDeviceTransports();
         deviceTrackerRestartTimer = setTimeout(() => {
           deviceTrackerRestartTimer = null;
           void startDeviceTracker();
         }, 1_000);
       }
-    });
+    };
+    tracker.once("error", onTrackerEnded);
+    tracker.once("exit", onTrackerEnded);
   } catch {
     if (!shuttingDown) {
       deviceTrackerRestartTimer = setTimeout(() => {
@@ -421,7 +425,7 @@ function registerIpc() {
   ipcMain.handle("adb:enable-wireless", async (_event, serial) => {
     const before = await adbService.snapshot();
     const usbDevice = before.devices.find((item) => item.serial === serial && item.connection === "usb");
-    const result = await adbService.enableWireless(serial);
+    const result = await adbService.enableWireless(serial, { snapshot: before });
     const snapshot = await adbService.snapshot();
     rememberFromSnapshot(result.endpoint, snapshot, {
       label: usbDevice ? metadataFor(usbDevice).label : null,
@@ -516,6 +520,8 @@ function registerIpc() {
 app.whenReady().then(() => {
   store = new Store(app.getPath("userData"));
   adbService = new AdbService(store.get().adbPath);
+  // Background metadata refreshes publish their result through a normal tracked refresh.
+  adbService.onMetadataChanged = requestTrackedRefresh;
   reconnectManager = new ReconnectManager(adbService, store, sendSettings);
   registerIpc();
   createWindow();

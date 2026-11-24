@@ -224,7 +224,7 @@ h1, h2, h3, p { margin-top: 0; }
 .device-card.is-charging .battery-level-fill { background: var(--charge-fill); }
 .battery-track > .charging-effects { position: absolute; inset: 0 auto 0 0; z-index: 1; width: var(--battery-level, 0%); overflow: hidden; pointer-events: none; }
 .charging-effects i { position: absolute; display: block; pointer-events: none; }
-.charge-sheen { top: -30%; bottom: -30%; left: -180px; width: 150px; opacity: 0; background: linear-gradient(90deg, transparent, var(--charge-effect-highlight), transparent); transform: skewX(-12deg); animation: charge-sheen 9s linear infinite; }
+.charge-sheen { top: -30%; bottom: -30%; left: 0; width: 100%; opacity: 0; background: linear-gradient(90deg, transparent calc(50% - 75px), var(--charge-effect-highlight) 50%, transparent calc(50% + 75px)); transform: translateX(calc(-50% - 105px)) skewX(-12deg); will-change: transform, opacity; animation: charge-sheen 9s linear infinite; }
 .charge-sheen:nth-child(2) { animation-delay: -3s; }
 .charge-sheen:nth-child(3) { animation-delay: -6s; }
 .device-card:hover { border-color: var(--card-hover); }
@@ -330,7 +330,7 @@ footer { width: 100%; min-height: 32px; flex: 0 0 32px; margin: 0; padding: 0; d
 
 @keyframes busy-line { 0% { transform: scaleX(.08); opacity: .55; } 50% { transform: scaleX(.72); opacity: 1; } 100% { transform: scaleX(1); opacity: .25; } }
 @keyframes hourglass-turn { 0%, 42% { transform: rotate(0deg); } 58%, 100% { transform: rotate(180deg); } }
-@keyframes charge-sheen { 0% { left: -180px; opacity: 0; } 8% { opacity: .24; } 92% { left: calc(100% + 180px); opacity: .24; } 100% { left: calc(100% + 180px); opacity: 0; } }
+@keyframes charge-sheen { 0% { transform: translateX(calc(-50% - 105px)) skewX(-12deg); opacity: 0; } 8% { opacity: .24; } 92% { transform: translateX(calc(50% + 105px)) skewX(-12deg); opacity: .24; } 100% { transform: translateX(calc(50% + 105px)) skewX(-12deg); opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
   .reconnect-button.working::after, .status-message.busy .ui-icon, .startup-spinner { animation: none; }

@@ -358,3 +358,57 @@ test("pairByQr rejects malformed credentials before running ADB", async () => {
     /Invalid QR pairing credentials/,
   );
 });
+
+function fakeDeviceAdb(devicesOutput, { delay = 0 } = {}) {
+  const adb = new AdbService();
+  const calls = [];
+  adb.locate = async () => "adb";
+  adb.run = async (args) => {
+    calls.push(args.join(" "));
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (args[0] === "devices") return { stdout: devicesOutput, stderr: "" };
+    if (args[0] === "mdns") return { stdout: "", stderr: "" };
+    if (args.includes("getprop")) return { stdout: "[ro.serialno]: [HW123]\n[ro.product.model]: [Pixel]", stderr: "" };
+    if (args.includes("battery")) return { stdout: "level: 64\nstatus: 3", stderr: "" };
+    if (args.includes("addr")) return { stdout: "3: wlan0    inet 192.168.1.9/24 brd 192.168.1.255 scope global wlan0", stderr: "" };
+    return { stdout: "", stderr: "" };
+  };
+  return { adb, calls };
+}
+
+test("concurrent snapshots share one run plus one follow-up", async () => {
+  const { adb, calls } = fakeDeviceAdb("List of devices attached", { delay: 5 });
+  const results = await Promise.all([adb.snapshot(), adb.snapshot(), adb.snapshot()]);
+  assert.equal(calls.filter((call) => call === "devices -l").length, 2);
+  assert.equal(results[1], results[2]);
+});
+
+test("expired metadata is served from cache and refreshed in the background", async () => {
+  const { adb, calls } = fakeDeviceAdb("List of devices attached\nUSB1 device model:Pixel");
+  let changed = 0;
+  adb.onMetadataChanged = () => { changed += 1; };
+  await adb.snapshot();
+  const getprops = () => calls.filter((call) => call.endsWith("getprop")).length;
+  assert.equal(getprops(), 1);
+
+  adb.metadataCache.get("USB1").at = 0;
+  const snapshot = await adb.snapshot();
+  assert.equal(snapshot.devices[0].hardwareSerial, "HW123");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(getprops(), 2);
+  assert.equal(changed, 0);
+});
+
+test("a phone on USB and Wi-Fi reads battery once and reuses USB metadata for Wi-Fi", async () => {
+  const { adb, calls } = fakeDeviceAdb("List of devices attached\nUSB1 device model:Pixel\n192.168.1.9:5555 device model:Pixel");
+  await adb.snapshot();
+  calls.length = 0;
+
+  const snapshot = await adb.snapshot();
+  assert.equal(calls.filter((call) => call.includes("dumpsys battery")).length, 1);
+  assert.ok(calls.some((call) => call.startsWith("-s USB1 shell dumpsys battery")));
+  const wifi = snapshot.devices.find((device) => device.connection === "wifi");
+  assert.equal(wifi.hardwareSerial, "HW123");
+  assert.equal(wifi.battery.level, 64);
+  assert.equal(wifi.ipAddress, "192.168.1.9");
+});

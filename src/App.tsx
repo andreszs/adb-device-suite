@@ -1189,12 +1189,11 @@ export default function App() {
       if (result.settings) setSettings(result.settings);
       if (result.pendingConnection && key === "modal:pair") {
         setToast({ type: "success", message: pendingConnectionMessage(t) });
-        await refresh();
         return result;
       }
+      // The main process already pushes a fresh snapshot after every action.
       setToast({ type: "success", message: actionMessage(key, result, t) });
       setModal(null);
-      await refresh();
       return result;
     } catch (error) {
       const message = friendlyError(error, t);
@@ -1215,12 +1214,10 @@ export default function App() {
     const result = await window.adbSuite.pairByQr(serviceName, password);
     if (result.pendingConnection) {
       setToast({ type: "success", message: pendingConnectionMessage(t) });
-      await refresh();
       return result;
     }
     setToast({ type: "success", message: t("status.paired") });
     setModal(null);
-    await refresh();
     return result;
   }
 

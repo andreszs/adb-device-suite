@@ -279,6 +279,33 @@ function mdnsSerialMatchesService(serial, service) {
   return normalizedSerial === qualifiedService;
 }
 
+const METADATA_TTL_MS = 30_000;
+
+// Transports of the same phone (USB and Wi-Fi) share one physical-device key.
+function physicalDeviceKey(device) {
+  return String(device.hardwareSerial || device.serial || "").toLowerCase();
+}
+
+// Picks one connected transport per physical device, preferring USB over Wi-Fi.
+function batteryRepresentatives(devices) {
+  const representatives = new Map();
+  for (const device of devices) {
+    if (device.state !== "device") continue;
+    const key = physicalDeviceKey(device);
+    const current = representatives.get(key);
+    if (!current || (current.connection !== "usb" && device.connection === "usb")) {
+      representatives.set(key, device);
+    }
+  }
+  return representatives;
+}
+
+function connectedIpv4(device) {
+  return device.connection === "wifi"
+    ? device.serial.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/)?.[1] || null
+    : null;
+}
+
 function waitForDelay(delay, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -298,22 +325,36 @@ function waitForDelay(delay, signal) {
 }
 
 class AdbService {
+  #locateRequest = null;
+  #pathGeneration = 0;
+  #snapshotRequest = null;
+  #queuedSnapshot = null;
+
   constructor(customPath = null) {
     this.customPath = customPath;
     this.adbPath = null;
     this.adbVersion = null;
     this.metadataCache = new Map();
+    this.metadataRequests = new Map();
     this.batteryCache = new Map();
     this.batteryRequests = new Map();
+    this.onMetadataChanged = null;
+  }
+
+  #clearDeviceCaches() {
+    this.metadataCache.clear();
+    this.metadataRequests.clear();
+    this.batteryCache.clear();
+    this.batteryRequests.clear();
   }
 
   setCustomPath(customPath) {
     this.customPath = customPath || null;
     this.adbPath = null;
     this.adbVersion = null;
-    this.metadataCache.clear();
-    this.batteryCache.clear();
-    this.batteryRequests.clear();
+    this.#pathGeneration += 1;
+    this.#locateRequest = null;
+    this.#clearDeviceCaches();
   }
 
   #candidates() {
@@ -363,10 +404,22 @@ class AdbService {
 
   async locate() {
     if (this.adbPath) return this.adbPath;
+    // Concurrent callers share one search instead of each probing every candidate.
+    if (!this.#locateRequest) {
+      const request = this.#findAdb(this.#pathGeneration).finally(() => {
+        if (this.#locateRequest === request) this.#locateRequest = null;
+      });
+      this.#locateRequest = request;
+    }
+    return this.#locateRequest;
+  }
+
+  async #findAdb(generation) {
     for (const candidate of this.#candidates()) {
       if (candidate !== "adb" && !fs.existsSync(candidate)) continue;
       try {
         const { stdout } = await this.#execute(candidate, ["version"], 4_000);
+        if (generation !== this.#pathGeneration) return this.locate();
         this.adbPath = candidate;
         this.adbVersion = stdout.match(/Version\s+([^\s]+)/)?.[1] || "Unknown";
         return candidate;
@@ -382,11 +435,69 @@ class AdbService {
     return this.#execute(executable, args, timeout);
   }
 
+  // Stale-while-revalidate: an expired entry is returned immediately and refreshed in
+  // the background, so one slow device never delays the snapshot for every device.
   async #deviceMetadata(device) {
     if (device.state !== "device") return {};
     const cached = this.metadataCache.get(device.serial);
-    if (cached && Date.now() - cached.at < 30_000) return cached.value;
+    if (!cached) return this.#refreshMetadata(device);
+    if (Date.now() - cached.at >= METADATA_TTL_MS) {
+      const previous = JSON.stringify(cached.value);
+      void this.#refreshMetadata(device)
+        .then((value) => {
+          if (JSON.stringify(value) !== previous) this.onMetadataChanged?.();
+        })
+        .catch(() => {});
+    }
+    return cached.value;
+  }
 
+  #refreshMetadata(device) {
+    const pending = this.metadataRequests.get(device.serial);
+    if (pending) return pending;
+    const request = this.#fetchMetadata(device).finally(() => {
+      if (this.metadataRequests.get(device.serial) === request) this.metadataRequests.delete(device.serial);
+    });
+    this.metadataRequests.set(device.serial, request);
+    return request;
+  }
+
+  // A Wi-Fi transport of a phone that is also attached over USB reuses the USB metadata
+  // instead of running the same six shell commands again over the slower network link.
+  #wifiMetadataFromUsb(device, usbMetadata) {
+    const connectedAddress = connectedIpv4(device);
+    const ipAddresses = [...new Set([connectedAddress, ...(usbMetadata.ipAddresses || [])].filter(Boolean))];
+    return { ...usbMetadata, ipAddresses, ipAddress: ipAddresses[0] || null };
+  }
+
+  async #snapshotMetadata(devices) {
+    const usbByHardwareSerial = new Map();
+    for (const device of devices) {
+      if (device.connection !== "usb" || device.state !== "device") continue;
+      const hardwareSerial = this.metadataCache.get(device.serial)?.value.hardwareSerial || device.serial;
+      usbByHardwareSerial.set(hardwareSerial.toLowerCase(), device);
+    }
+    const requests = new Map();
+    const metadataOf = (device) => {
+      if (!requests.has(device.serial)) requests.set(device.serial, this.#deviceMetadata(device));
+      return requests.get(device.serial);
+    };
+    return Promise.all(devices.map(async (device) => {
+      if (device.connection === "wifi" && device.state === "device") {
+        const cachedSerial = this.metadataCache.get(device.serial)?.value.hardwareSerial;
+        const usbDevice = cachedSerial && usbByHardwareSerial.get(cachedSerial.toLowerCase());
+        if (usbDevice) {
+          const usbMetadata = await metadataOf(usbDevice);
+          if (usbMetadata.hardwareSerial?.toLowerCase() === cachedSerial.toLowerCase()) {
+            return this.#wifiMetadataFromUsb(device, usbMetadata);
+          }
+        }
+      }
+      return metadataOf(device);
+    }));
+  }
+
+  async #fetchMetadata(device) {
     const [
       propertiesResult,
       routeResult,
@@ -408,9 +519,7 @@ class AdbService {
     const routeOutput = routeResult.status === "fulfilled" ? routeResult.value.stdout : "";
     const addressesOutput = addressesResult.status === "fulfilled" ? addressesResult.value.stdout : "";
     const detectedAddresses = parseIpAddresses(addressesOutput, routeOutput);
-    const connectedAddress = device.connection === "wifi"
-      ? device.serial.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/)?.[1] || null
-      : null;
+    const connectedAddress = connectedIpv4(device);
     const ipAddresses = [...new Set([connectedAddress, ...detectedAddresses].filter(Boolean))];
     const ipAddress = ipAddresses[0] || null;
     const model = properties["ro.product.model"] || device.model || null;
@@ -454,7 +563,26 @@ class AdbService {
     return request;
   }
 
-  async snapshot() {
+  // At most one snapshot runs at a time. Callers that arrive while one is running share a
+  // single follow-up snapshot, which starts after their call and so reflects their changes.
+  snapshot() {
+    if (!this.#snapshotRequest) {
+      const request = this.#takeSnapshot().finally(() => {
+        if (this.#snapshotRequest === request) this.#snapshotRequest = null;
+      });
+      this.#snapshotRequest = request;
+      return request;
+    }
+    if (!this.#queuedSnapshot) {
+      this.#queuedSnapshot = this.#snapshotRequest.then(() => {
+        this.#queuedSnapshot = null;
+        return this.snapshot();
+      });
+    }
+    return this.#queuedSnapshot;
+  }
+
+  async #takeSnapshot() {
     try {
       await this.locate();
       const [{ stdout: devicesOutput }, mdnsResult] = await Promise.all([
@@ -462,15 +590,17 @@ class AdbService {
         this.run(["mdns", "services"], 5_000).catch(() => ({ stdout: "" })),
       ]);
       const devices = parseDevices(devicesOutput);
-      const enriched = await Promise.all(devices.map(async (device) => {
-        const [metadata, battery] = await Promise.all([
-          this.#deviceMetadata(device),
-          device.state === "device"
-            ? this.battery(device.serial).catch(() => this.batteryCache.get(device.serial) || null)
-            : null,
-        ]);
-        return { ...device, ...metadata, ...(battery ? { battery } : {}) };
-      }));
+      const metadata = await this.#snapshotMetadata(devices);
+      const described = devices.map((device, index) => ({ ...device, ...metadata[index] }));
+      const representatives = batteryRepresentatives(described);
+      const batteries = new Map(await Promise.all([...representatives].map(async ([key, device]) => [
+        key,
+        await this.battery(device.serial).catch(() => this.batteryCache.get(device.serial) || null),
+      ])));
+      const enriched = described.map((device) => {
+        const battery = device.state === "device" ? batteries.get(physicalDeviceKey(device)) : null;
+        return battery ? { ...device, battery } : device;
+      });
       return {
         adb: {
           available: true,
@@ -712,7 +842,7 @@ class AdbService {
 
   async enableWireless(serial, options = {}) {
     if (typeof serial !== "string" || !serial.trim()) throw new Error("Invalid device.");
-    const current = await this.snapshot();
+    const current = options.snapshot || await this.snapshot();
     const device = current.devices.find((item) => item.serial === serial && item.connection === "usb");
     if (!device) throw new Error("The USB device is no longer connected.");
     if (device.state !== "device") throw new Error("Authorize USB debugging on the Android device first.");
@@ -752,15 +882,15 @@ class AdbService {
   async restartServer() {
     await this.run(["kill-server"], 8_000).catch(() => null);
     const { stdout, stderr } = await this.run(["start-server"], 12_000);
-    this.metadataCache.clear();
-    this.batteryCache.clear();
-    this.batteryRequests.clear();
+    this.#clearDeviceCaches();
     return { message: stdout || stderr || "ADB server restarted." };
   }
 }
 
 module.exports = {
   AdbService,
+  batteryRepresentatives,
+  physicalDeviceKey,
   parseDevices,
   parseBatteryInfo,
   parseCpuInfo,

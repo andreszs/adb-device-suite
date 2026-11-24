@@ -4,6 +4,18 @@ All notable changes to ADB Device Suite will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The `adb devices` fallback probe now runs every five seconds and only while `adb track-devices` is unavailable, instead of every second.
+- Concurrent device snapshots and ADB discovery share one in-flight request, and actions no longer trigger a redundant renderer refresh.
+- Expired device metadata is shown from cache while it refreshes in the background, so a slow device no longer delays the whole device list.
+- Devices connected over both USB and Wi-Fi read battery and metadata once, through USB.
+- The charging animation moves with GPU-composited transforms instead of re-laying out the card on every frame.
+
+### Fixed
+
+- The device tracker restarts after a spawn error instead of stopping silently.
+
 ## [0.1.6] - 2026-10-28
 
 ### Changed
