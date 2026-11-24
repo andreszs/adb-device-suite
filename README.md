@@ -68,7 +68,7 @@ Download Platform-Tools from the [official Android developer site](https://devel
 
 ## Development
 
-Requires Node.js 22 or later.
+Requires Node.js 22.12 or later (Vite 8 does not run on older releases). The version is pinned in `.nvmrc`, and `npm` refuses to install with an older Node.js.
 
 ```bash
 npm install
