@@ -4,6 +4,7 @@ const { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, shell } 
 const { AdbService, batteryRepresentatives, physicalDeviceKey } = require("./adb-service.cjs");
 const {
   ReconnectManager,
+  endpointHost,
   isNetworkEndpoint,
   mdnsServiceNameFromSerial,
   metadataFor,
@@ -357,20 +358,33 @@ function registerIpc() {
     return result;
   });
 
+  // Pairing succeeded: the device is no longer "manually disconnected", and the connection
+  // attempt that follows is reported as in progress (it either connects or fails clearly).
+  function pairingOptions(sender, method, signal) {
+    return {
+      signal,
+      fallbackEndpoints: store.get().savedConnections.map((connection) => connection.endpoint),
+      onPaired: ({ endpoint: pairingEndpoint }) => {
+        if (store.resumeHost(endpointHost(pairingEndpoint))) {
+          reconnectManager.wake();
+          sendSettings();
+        }
+        sender.send("adb:pairing-progress", {
+          method,
+          phase: "connecting",
+          pairingEndpoint,
+          connectionTimeoutSeconds: 20,
+        });
+      },
+    };
+  }
+
   ipcMain.handle("adb:pair", async (_event, { endpoint, code }) => {
     if (pairingController) throw new Error("A pairing operation is already in progress.");
     const controller = new AbortController();
     pairingController = controller;
     try {
-      const result = await adbService.pair(endpoint, code, {
-        signal: controller.signal,
-        onPaired: ({ endpoint: pairingEndpoint }) => _event.sender.send("adb:pairing-progress", {
-          method: "code",
-          phase: "pending",
-          pairingEndpoint,
-          connectionTimeoutSeconds: 0,
-        }),
-      });
+      const result = await adbService.pair(endpoint, code, pairingOptions(_event.sender, "code", controller.signal));
       const snapshot = await adbService.snapshot();
       if (result.pendingConnection) {
         _event.sender.send("adb:pairing-progress", {
@@ -395,15 +409,7 @@ function registerIpc() {
     const controller = new AbortController();
     pairingController = controller;
     try {
-      const result = await adbService.pairByQr(serviceName, password, {
-        signal: controller.signal,
-        onPaired: ({ endpoint }) => event.sender.send("adb:pairing-progress", {
-          method: "qr",
-          phase: "pending",
-          pairingEndpoint: endpoint,
-          connectionTimeoutSeconds: 0,
-        }),
-      });
+      const result = await adbService.pairByQr(serviceName, password, pairingOptions(event.sender, "qr", controller.signal));
       const snapshot = await adbService.snapshot();
       if (result.pendingConnection) {
         event.sender.send("adb:pairing-progress", {

@@ -289,8 +289,57 @@ adb-150b17f0-dsJ1nI _adb-tls-connect._tcp 192.168.0.32:43461`,
   assert.equal(calls.some((args) => args[0] === "connect"), false);
 });
 
-test("pairing immediately reports a pending automatic connection instead of waiting", async () => {
+test("pairing connects to the advertised TLS port when ADB does not connect on its own", async () => {
   const adb = new AdbService();
+  const connects = [];
+  adb.run = async (args) => {
+    if (args[0] === "pair") return { stdout: "Successfully paired to 192.168.0.32:37123", stderr: "" };
+    if (args[0] === "mdns") {
+      return { stdout: "List of discovered mdns services\nadb-R5CT1-abc _adb-tls-connect._tcp 192.168.0.32:41999", stderr: "" };
+    }
+    if (args[0] === "connect") {
+      connects.push(args[1]);
+      return { stdout: `connected to ${args[1]}`, stderr: "" };
+    }
+    if (args[0] === "-s" && args[2] === "get-state") return { stdout: "device", stderr: "" };
+    if (args[0] === "devices") return { stdout: "List of devices attached", stderr: "" };
+    return { stdout: "", stderr: "" };
+  };
+
+  const result = await adb.pair("192.168.0.32:37123", "123456", { connectTimeout: 2_000 });
+
+  assert.deepEqual(connects, ["192.168.0.32:41999"]);
+  assert.equal(result.endpoint, "192.168.0.32:41999");
+  assert.equal(result.pendingConnection, undefined);
+});
+
+test("pairing falls back to a saved port of the same host when mDNS finds nothing", async () => {
+  const adb = new AdbService();
+  const connects = [];
+  adb.run = async (args) => {
+    if (args[0] === "pair") return { stdout: "Successfully paired to 192.168.0.9:37123", stderr: "" };
+    if (args[0] === "mdns") return { stdout: "List of discovered mdns services", stderr: "" };
+    if (args[0] === "connect") {
+      connects.push(args[1]);
+      return { stdout: `connected to ${args[1]}`, stderr: "" };
+    }
+    if (args[0] === "-s" && args[2] === "get-state") return { stdout: "device", stderr: "" };
+    if (args[0] === "devices") return { stdout: "List of devices attached", stderr: "" };
+    return { stdout: "", stderr: "" };
+  };
+
+  const result = await adb.pair("192.168.0.9:37123", "123456", {
+    connectTimeout: 2_000,
+    fallbackEndpoints: ["192.168.0.45:34179", "192.168.0.9:35417"],
+  });
+
+  assert.deepEqual(connects, ["192.168.0.9:35417"]);
+  assert.equal(result.endpoint, "192.168.0.9:35417");
+});
+
+test("pairing reports a clear error when no connection port answers in time", async () => {
+  const adb = new AdbService();
+  const progress = [];
   adb.run = async (args) => {
     if (args[0] === "pair") return { stdout: "Successfully paired to 192.168.0.32:37123", stderr: "" };
     if (args[0] === "devices") return { stdout: "List of devices attached", stderr: "" };
@@ -298,11 +347,48 @@ test("pairing immediately reports a pending automatic connection instead of wait
     return { stdout: "", stderr: "" };
   };
 
-  const result = await adb.pair("192.168.0.32:37123", "123456");
+  await assert.rejects(
+    adb.pair("192.168.0.32:37123", "123456", {
+      connectTimeout: 50,
+      onPaired: (event) => progress.push(event.endpoint),
+    }),
+    /Pairing succeeded, but ADB could not connect to the wireless debugging port within 20 seconds\./,
+  );
+  assert.deepEqual(progress, ["192.168.0.32:37123"]);
+});
 
-  assert.equal(result.pendingConnection, true);
-  assert.equal(result.endpoint, null);
-  assert.match(result.message, /connect automatically/i);
+test("enableWireless asks the device for its address when cached metadata has none", async () => {
+  const adb = new AdbService();
+  const connects = [];
+  adb.run = async (args) => {
+    if (args[0] === "-s" && args.includes("route")) {
+      return { stdout: "192.168.0.0/24 dev wlan0 proto kernel scope link src 192.168.0.21", stderr: "" };
+    }
+    if (args[0] === "-s" && args.includes("addr")) return { stdout: "", stderr: "" };
+    if (args[0] === "connect") {
+      connects.push(args[1]);
+      return { stdout: `connected to ${args[1]}`, stderr: "" };
+    }
+    if (args[0] === "-s" && args[2] === "get-state") return { stdout: "device", stderr: "" };
+    return { stdout: "", stderr: "" };
+  };
+  const snapshot = { devices: [{ serial: "USB1", connection: "usb", state: "device", ipAddresses: [], ipAddress: null }] };
+
+  const result = await adb.enableWireless("USB1", { snapshot, restartDelay: 0 });
+
+  assert.deepEqual(connects, ["192.168.0.21:5555"]);
+  assert.equal(result.endpoint, "192.168.0.21:5555");
+});
+
+test("enableWireless explains that a device without Wi-Fi cannot be used over Wi-Fi", async () => {
+  const adb = new AdbService();
+  adb.run = async () => ({ stdout: "", stderr: "" });
+  const snapshot = { devices: [{ serial: "USB1", connection: "usb", state: "device", ipAddresses: [], ipAddress: null }] };
+
+  await assert.rejects(
+    adb.enableWireless("USB1", { snapshot, restartDelay: 0 }),
+    { message: "The device is not connected to a Wi-Fi network." },
+  );
 });
 
 test("pairByQr waits for the requested QR service and pairs with its generated secret", async () => {

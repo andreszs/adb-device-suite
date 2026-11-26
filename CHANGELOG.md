@@ -26,6 +26,11 @@ All notable changes to ADB Device Suite will be documented in this file.
 - Settings are written atomically and the previous version is kept as `settings.json.bak`. A damaged settings file is set aside and recovered from the backup instead of silently resetting saved connections.
 - Only one instance of the application runs at a time; launching it again focuses the existing window.
 - Automatic reconnection tries saved devices in parallel with a shorter timeout, so an unreachable device no longer delays the others, and devices that keep failing are retried every five minutes instead of every minute.
+- After a successful pairing, the app connects to the device's advertised wireless debugging port itself, falling back to a previously saved port, instead of reporting success and waiting for ADB to connect on its own. When no port answers within 20 seconds, it explains how to connect manually.
+- Pairing with a device that was disconnected manually re-enables its automatic reconnection.
+- Saved connections can no longer be duplicated, and existing duplicates are merged when settings load.
+- Use over Wi-Fi reads the device's address directly when it is not cached yet, and explains when the device is not on a Wi-Fi network.
+- Android emulators are labeled as emulators and no longer offer Use over Wi-Fi, since their virtual network address is unreachable from the computer.
 
 ## [0.1.6] - 2026-10-28
 

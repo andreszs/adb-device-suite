@@ -138,6 +138,7 @@ function friendlyError(error: unknown, t: TFunction) {
     "Invalid QR pairing credentials.": "errors.invalidQr",
     "No Android device responded to the QR code before it expired.": "errors.qrTimeout",
     "Pairing succeeded, but ADB could not connect to the wireless debugging port within 20 seconds.": "errors.qrConnectTimeout",
+    "The device is not connected to a Wi-Fi network.": "errors.noWifiNetwork",
   };
   return known[clean] ? t(known[clean]) : clean || t("errors.unknown");
 }
@@ -288,7 +289,9 @@ function DeviceCard({
   const androidVersion = devices.find((device) => device.androidVersion)?.androidVersion;
   const ipAddress = wifi?.ipAddress || devices.find((device) => device.ipAddress)?.ipAddress;
   const ipAddresses = [...new Set(devices.flatMap((device) => device.ipAddresses || (device.ipAddress ? [device.ipAddress] : [])))];
-  const connectionLabel = usb && wifi ? "USB + Wi-Fi" : usb ? "USB" : "Wi-Fi";
+  // The emulator's 10.0.2.x address is private to its virtual network and unreachable from the host.
+  const emulator = Boolean(usb && /^emulator-\d+$/.test(usb.serial));
+  const connectionLabel = emulator ? t("device.emulator") : usb && wifi ? "USB + Wi-Fi" : usb ? "USB" : "Wi-Fi";
   const infoDevice = devices.find((device) => device.connection === "usb" && device.state === "device")
     || devices.find((device) => device.state === "device")
     || null;
@@ -317,7 +320,7 @@ function DeviceCard({
       <div className={`device-icon ${wifi ? "wifi" : "usb"}`}>
         <Icons.Phone />
         <span className="connection-minis" aria-hidden="true">
-          {usb && <span className="connection-mini usb"><Icons.Usb /></span>}
+          {usb && !emulator && <span className="connection-mini usb"><Icons.Usb /></span>}
           {wifi && <span className="connection-mini wifi"><Icons.Wifi /></span>}
         </span>
       </div>
@@ -380,7 +383,7 @@ function DeviceCard({
               {t("device.removeOffline")}
             </button>
           </>
-        ) : usb ? (
+        ) : usb && !emulator ? (
           <button
             className="button secondary has-icon"
             disabled={!ready || busy !== null}

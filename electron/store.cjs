@@ -37,6 +37,41 @@ function normalizeConnection(item) {
   };
 }
 
+function timestamp(value) {
+  const parsed = Date.parse(value || 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function endpointHost(endpoint) {
+  return String(endpoint || "").match(/^\[?([^\]]+?)]?:\d+$/)?.[1] || null;
+}
+
+// Entries for the same device can end up with the same id, for example when one entry is
+// found by endpoint and renamed to an id another entry already has. Keep one entry per id:
+// the most recently connected one, completed with whatever the others still know.
+function mergeDuplicateConnections(connections) {
+  const byId = new Map();
+  const result = [];
+  for (const connection of connections) {
+    const kept = byId.get(connection.id);
+    if (!kept) {
+      byId.set(connection.id, connection);
+      result.push(connection);
+      continue;
+    }
+    const newer = timestamp(connection.lastConnectedAt) > timestamp(kept.lastConnectedAt) ? connection : kept;
+    const older = newer === kept ? connection : kept;
+    Object.assign(kept, {
+      ...newer,
+      label: newer.label || older.label,
+      hardwareSerial: newer.hardwareSerial || older.hardwareSerial,
+      mdnsServiceName: newer.mdnsServiceName || older.mdnsServiceName,
+      lastSeenAt: timestamp(older.lastSeenAt) > timestamp(newer.lastSeenAt) ? older.lastSeenAt : newer.lastSeenAt,
+    });
+  }
+  return result;
+}
+
 class Store {
   constructor(directory) {
     this.filePath = path.join(directory, "settings.json");
@@ -99,12 +134,14 @@ class Store {
       autoReconnect: parsed.autoReconnect !== false,
       chargingAnimation: parsed.chargingAnimation !== false,
       savedConnections: Array.isArray(parsed.savedConnections)
-        ? parsed.savedConnections.map(normalizeConnection).filter(Boolean)
+        ? mergeDuplicateConnections(parsed.savedConnections.map(normalizeConnection).filter(Boolean))
         : [],
       themePreference: normalizeThemePreference(parsed.themePreference),
       languagePreference: normalizeLanguagePreference(parsed.languagePreference),
     };
-    if (Object.hasOwn(parsed, "deviceAliases")) {
+    const hadDuplicates = Array.isArray(parsed.savedConnections)
+      && data.savedConnections.length < parsed.savedConnections.filter(Boolean).length;
+    if (Object.hasOwn(parsed, "deviceAliases") || hadDuplicates) {
       this.data = data;
       this.#write();
     }
@@ -188,13 +225,17 @@ class Store {
     return this.get();
   }
 
+  #find(endpoint, metadata, nextId) {
+    const connections = this.data.savedConnections;
+    return connections.find((item) => item.id === nextId)
+      || connections.find((item) => item.endpoint === endpoint)
+      || (metadata.hardwareSerial && connections.find((item) => item.hardwareSerial === metadata.hardwareSerial))
+      || null;
+  }
+
   rememberConnection(endpoint, metadata = {}) {
     const nextId = connectionId(endpoint, metadata);
-    let existing = this.data.savedConnections.find((item) => (
-      item.id === nextId
-      || item.endpoint === endpoint
-      || (metadata.hardwareSerial && item.hardwareSerial === metadata.hardwareSerial)
-    ));
+    let existing = this.#find(endpoint, metadata, nextId);
     const now = new Date().toISOString();
     if (existing) {
       existing.id = nextId;
@@ -221,18 +262,14 @@ class Store {
       });
       this.data.savedConnections.unshift(existing);
     }
-    this.data.savedConnections = this.data.savedConnections.slice(0, 30);
+    this.data.savedConnections = mergeDuplicateConnections(this.data.savedConnections).slice(0, 30);
     this.#write();
     return this.get();
   }
 
   observeConnection(endpoint, metadata = {}) {
     const nextId = connectionId(endpoint, metadata);
-    const existing = this.data.savedConnections.find((item) => (
-      item.id === nextId
-      || item.endpoint === endpoint
-      || (metadata.hardwareSerial && item.hardwareSerial === metadata.hardwareSerial)
-    ));
+    const existing = this.#find(endpoint, metadata, nextId);
     if (!existing) return false;
     const before = JSON.stringify(existing);
     const lastSeen = Date.parse(existing.lastSeenAt || 0);
@@ -246,6 +283,7 @@ class Store {
     if (metadata.mdnsServiceName) existing.mdnsServiceName = metadata.mdnsServiceName;
     if (metadata.mode) existing.mode = metadata.mode;
     if (before === JSON.stringify(existing)) return false;
+    this.data.savedConnections = mergeDuplicateConnections(this.data.savedConnections);
     this.#write();
     return true;
   }
@@ -256,6 +294,21 @@ class Store {
     existing.manuallyDisconnected = true;
     this.#write();
     return this.get();
+  }
+
+  // A successful pairing with a host means the user wants it connected again, even if it was
+  // disconnected manually before.
+  resumeHost(host) {
+    if (!host) return false;
+    let changed = false;
+    for (const connection of this.data.savedConnections) {
+      if (endpointHost(connection.endpoint) === host && connection.manuallyDisconnected) {
+        connection.manuallyDisconnected = false;
+        changed = true;
+      }
+    }
+    if (changed) this.#write();
+    return changed;
   }
 
   forgetConnection(identifier) {
@@ -269,6 +322,7 @@ class Store {
 
 module.exports = Store;
 module.exports.connectionId = connectionId;
+module.exports.mergeDuplicateConnections = mergeDuplicateConnections;
 module.exports.normalizeConnection = normalizeConnection;
 module.exports.normalizeThemePreference = normalizeThemePreference;
 module.exports.normalizeLanguagePreference = normalizeLanguagePreference;

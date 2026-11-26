@@ -778,7 +778,7 @@ class AdbService {
     const pairingResult = await this.#pairWithSecret(rawEndpoint, code);
     if (options.signal?.aborted) throw new Error("Pairing was cancelled.");
     options.onPaired?.({ endpoint: pairingResult.endpoint });
-    const connectionResult = await this.#connectAfterPairing(pairingResult.endpoint, options.signal);
+    const connectionResult = await this.#connectAfterPairing(pairingResult.endpoint, options);
     return {
       ...connectionResult,
       pairingEndpoint: pairingResult.endpoint,
@@ -801,7 +801,7 @@ class AdbService {
         const pairingResult = await this.#pairWithSecret(service.endpoint, password);
         if (signal?.aborted) throw new Error("Pairing was cancelled.");
         options.onPaired?.({ endpoint: pairingResult.endpoint });
-        const connectionResult = await this.#connectAfterPairing(service.endpoint, signal);
+        const connectionResult = await this.#connectAfterPairing(service.endpoint, options);
         return {
           ...connectionResult,
           pairingEndpoint: pairingResult.endpoint,
@@ -814,30 +814,72 @@ class AdbService {
     throw new Error("No Android device responded to the QR code before it expired.");
   }
 
-  async #connectAfterPairing(pairingEndpoint, signal) {
+  // Pairing only exchanges keys. The device then advertises a separate TLS connection port
+  // through mDNS; ADB's own auto-connect depends on mDNS working on this PC, so the port is
+  // looked up and connected explicitly, with previously saved ports of the same host as a
+  // fallback. Success is reported only once ADB lists the device.
+  async #connectAfterPairing(pairingEndpoint, options = {}) {
+    const { signal, connectTimeout = 20_000, fallbackEndpoints = [] } = options;
     const host = endpointHost(pairingEndpoint);
-    if (signal?.aborted) throw new Error("Pairing was cancelled.");
-    const [{ stdout: devicesOutput }, mdnsResult] = await Promise.all([
-      this.run(["devices", "-l"], 8_000),
-      this.run(["mdns", "services"], 5_000).catch(() => ({ stdout: "" })),
-    ]);
-    const connectionServices = parseMdnsServices(mdnsResult.stdout).filter((item) => (
-      item.type === "connect" && endpointHost(item.endpoint) === host
-    ));
-    const connectedDevice = parseDevices(devicesOutput).find((device) => (
-      device.connection === "wifi"
-      && device.state === "device"
-      && (endpointHost(device.serial) === host || connectionServices.some((service) => mdnsSerialMatchesService(device.serial, service)))
-    ));
-    if (connectedDevice) {
-      return { endpoint: connectedDevice.serial, message: `Connected to ${connectedDevice.serial}` };
+    const deadline = Date.now() + connectTimeout;
+    const pendingFallbacks = [...new Set(fallbackEndpoints)].filter((endpoint) => endpointHost(endpoint) === host);
+    const tried = new Set();
+
+    while (true) {
+      if (signal?.aborted) throw new Error("Pairing was cancelled.");
+      const [{ stdout: devicesOutput }, mdnsResult] = await Promise.all([
+        this.run(["devices", "-l"], 8_000),
+        this.run(["mdns", "services"], 5_000).catch(() => ({ stdout: "" })),
+      ]);
+      const connectionServices = parseMdnsServices(mdnsResult.stdout).filter((item) => (
+        item.type === "connect" && endpointHost(item.endpoint) === host
+      ));
+      const connectedDevice = parseDevices(devicesOutput).find((device) => (
+        device.connection === "wifi"
+        && device.state === "device"
+        && (endpointHost(device.serial) === host || connectionServices.some((service) => mdnsSerialMatchesService(device.serial, service)))
+      ));
+      if (connectedDevice) {
+        return { endpoint: connectedDevice.serial, message: `Connected to ${connectedDevice.serial}` };
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const candidate = connectionServices.map((service) => service.endpoint).find((endpoint) => !tried.has(endpoint))
+        || pendingFallbacks.find((endpoint) => !tried.has(endpoint));
+      if (candidate) {
+        tried.add(candidate);
+        try {
+          const result = await this.connect(candidate, { timeout: Math.max(2_000, Math.min(6_000, remaining)) });
+          return { endpoint: result.endpoint, message: result.message };
+        } catch {
+          // The port may not be ready yet, or the saved port is stale; keep looking.
+        }
+      }
+      await waitForDelay(Math.max(0, Math.min(1_000, deadline - Date.now())), signal);
+      // A newly advertised port may reuse an endpoint that failed while it was starting.
+      if (Date.now() < deadline && !connectionServices.some((service) => !tried.has(service.endpoint))) {
+        for (const service of connectionServices) tried.delete(service.endpoint);
+      }
     }
 
-    return {
-      endpoint: null,
-      pendingConnection: true,
-      message: "Pairing succeeded. Android will connect automatically when its wireless debugging service is ready.",
-    };
+    throw new Error("Pairing succeeded, but ADB could not connect to the wireless debugging port within 20 seconds.");
+  }
+
+  async #readIpAddresses(serial) {
+    const [routeResult, addressesResult] = await Promise.allSettled([
+      this.run(["-s", serial, "shell", "ip", "route"], 7_000),
+      this.run(["-s", serial, "shell", "ip", "-o", "-4", "addr", "show"], 7_000),
+    ]);
+    const addresses = parseIpAddresses(
+      addressesResult.status === "fulfilled" ? addressesResult.value.stdout : "",
+      routeResult.status === "fulfilled" ? routeResult.value.stdout : "",
+    );
+    const cached = this.metadataCache.get(serial);
+    if (cached && addresses.length) {
+      cached.value = { ...cached.value, ipAddresses: addresses, ipAddress: addresses[0] };
+    }
+    return addresses;
   }
 
   async enableWireless(serial, options = {}) {
@@ -846,10 +888,13 @@ class AdbService {
     const device = current.devices.find((item) => item.serial === serial && item.connection === "usb");
     if (!device) throw new Error("The USB device is no longer connected.");
     if (device.state !== "device") throw new Error("Authorize USB debugging on the Android device first.");
-    const candidates = device.ipAddresses?.length
+    let candidates = device.ipAddresses?.length
       ? device.ipAddresses
       : device.ipAddress ? [device.ipAddress] : [];
-    if (!candidates.length) throw new Error("Could not determine a reachable device network address.");
+    // Cached metadata may predate the device joining Wi-Fi, or an address query may have
+    // failed transiently; ask the device directly before giving up.
+    if (!candidates.length) candidates = await this.#readIpAddresses(serial);
+    if (!candidates.length) throw new Error("The device is not connected to a Wi-Fi network.");
 
     await this.run(["-s", serial, "tcpip", "5555"], 15_000);
     await new Promise((resolve) => setTimeout(resolve, options.restartDelay ?? 900));

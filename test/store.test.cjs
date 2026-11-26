@@ -98,3 +98,58 @@ test("a damaged settings file is preserved and recovered from the backup", () =>
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("duplicate saved connections are merged when settings load", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "adb-device-suite-store-"));
+  try {
+    const redmi = { id: "serial:9e7cca4d0407", endpoint: "192.168.0.17:5555", label: "Redmi 9", hardwareSerial: "9e7cca4d0407" };
+    fs.writeFileSync(path.join(directory, "settings.json"), JSON.stringify({
+      savedConnections: [
+        { ...redmi, mdnsServiceName: null, lastConnectedAt: "2026-11-19T13:02:18.997Z", lastSeenAt: "2026-11-19T14:18:19.168Z" },
+        { id: "serial:other", endpoint: "192.168.0.21:5555", hardwareSerial: "other" },
+        { ...redmi, mdnsServiceName: "adb-9e7cca4d0407", lastConnectedAt: "2026-11-26T14:37:51.871Z", lastSeenAt: "2026-11-26T21:34:29.929Z" },
+      ],
+    }));
+
+    const connections = new Store(directory).get().savedConnections;
+
+    assert.deepEqual(connections.map((item) => item.id), ["serial:9e7cca4d0407", "serial:other"]);
+    assert.equal(connections[0].lastConnectedAt, "2026-11-26T14:37:51.871Z");
+    assert.equal(connections[0].mdnsServiceName, "adb-9e7cca4d0407");
+    const saved = JSON.parse(fs.readFileSync(path.join(directory, "settings.json"), "utf8"));
+    assert.equal(saved.savedConnections.length, 2);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("remembering a connection never leaves two entries with the same id", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "adb-device-suite-store-"));
+  try {
+    const store = new Store(directory);
+    store.rememberConnection("192.168.0.17:5555", {});
+    store.rememberConnection("192.168.0.17:41000", { hardwareSerial: "9e7cca4d0407" });
+    store.rememberConnection("192.168.0.17:5555", { hardwareSerial: "9e7cca4d0407" });
+
+    const ids = store.get().savedConnections.map((item) => item.id);
+    assert.equal(new Set(ids).size, ids.length);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("pairing with a host clears its manual disconnection", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "adb-device-suite-store-"));
+  try {
+    const store = new Store(directory);
+    store.rememberConnection("192.168.0.9:35417", { hardwareSerial: "RF8M61577AZ" });
+    store.markDisconnected("192.168.0.9:35417");
+    assert.equal(store.get().savedConnections[0].manuallyDisconnected, true);
+
+    assert.equal(store.resumeHost("192.168.0.45"), false);
+    assert.equal(store.resumeHost("192.168.0.9"), true);
+    assert.equal(new Store(directory).get().savedConnections[0].manuallyDisconnected, false);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
