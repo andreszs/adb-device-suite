@@ -6,6 +6,7 @@ const {
   endpointHost,
   isTlsConnection,
   reconnectCandidates,
+  retryDelay,
   serviceMatchesConnection,
 } = require("../electron/reconnect-manager.cjs");
 
@@ -129,4 +130,55 @@ test("connected Wi-Fi devices match by stable hardware serial", () => {
     endpoint: "192.168.1.20:5555",
     hardwareSerial: "R5CT123456",
   }), true);
+});
+
+function managerWithConnections(connections, connect) {
+  const store = {
+    get: () => ({ autoReconnect: true, savedConnections: structuredClone(connections) }),
+    rememberConnection: () => {},
+    observeConnection: () => false,
+  };
+  return new ReconnectManager({ connect }, store);
+}
+
+const emptySnapshot = { adb: { available: true }, devices: [], services: [] };
+
+test("automatic reconnects run in parallel so an unreachable device does not delay others", async () => {
+  const connections = ["192.168.0.10:5555", "192.168.0.11:5555"].map((endpoint) => ({
+    id: `endpoint:${endpoint}`, endpoint, hardwareSerial: null, mdnsServiceName: null,
+    mode: "legacy", autoReconnect: true, manuallyDisconnected: false,
+  }));
+  const started = [];
+  const options = [];
+  const manager = managerWithConnections(connections, async (endpoint, connectOptions) => {
+    started.push(endpoint);
+    options.push(connectOptions);
+    if (endpoint.endsWith(".10:5555")) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      throw new Error("timed out");
+    }
+    return { endpoint };
+  });
+
+  await manager.process(emptySnapshot);
+  // Skip the missing-device grace period.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60_000;
+  try {
+    const startedAt = realNow();
+    const result = await manager.process(emptySnapshot);
+    assert.equal(result.reconnected, true);
+    assert.deepEqual(started.sort(), ["192.168.0.10:5555", "192.168.0.11:5555"]);
+    assert.ok(options.every((value) => value?.timeout === 6_000));
+    assert.ok(realNow() - startedAt < 200);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("repeated failures back off to an idle retry interval", () => {
+  assert.equal(retryDelay(1), 2_000);
+  assert.equal(retryDelay(4), 20_000);
+  assert.equal(retryDelay(5), 5 * 60_000);
+  assert.equal(retryDelay(12), 5 * 60_000);
 });

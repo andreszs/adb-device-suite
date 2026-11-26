@@ -43,34 +43,100 @@ class Store {
     this.data = this.#read();
   }
 
+  // Reads settings.json, falling back to the last good copy (settings.json.bak) when the
+  // main file is damaged. A damaged file is kept aside instead of being overwritten.
   #read() {
+    let raw;
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
-      const current = { ...parsed };
-      delete current.deviceAliases;
-      const data = {
-        ...DEFAULT_DATA,
-        ...current,
-        autoReconnect: parsed.autoReconnect !== false,
-        chargingAnimation: parsed.chargingAnimation !== false,
-        savedConnections: Array.isArray(parsed.savedConnections)
-          ? parsed.savedConnections.map(normalizeConnection).filter(Boolean)
-          : [],
-        themePreference: normalizeThemePreference(parsed.themePreference),
-        languagePreference: normalizeLanguagePreference(parsed.languagePreference),
-      };
-      if (Object.hasOwn(parsed, "deviceAliases")) {
-        fs.writeFileSync(this.filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-      }
-      return data;
+      raw = fs.readFileSync(this.filePath, "utf8");
+    } catch (error) {
+      if (error?.code !== "ENOENT") this.#preserveDamaged();
+      return this.#readBackup();
+    }
+    try {
+      return this.#normalize(JSON.parse(raw));
     } catch {
-      return { ...DEFAULT_DATA, savedConnections: [] };
+      this.#preserveDamaged();
+      return this.#readBackup();
     }
   }
 
+  #readBackup() {
+    let data;
+    try {
+      data = this.#normalize(JSON.parse(fs.readFileSync(`${this.filePath}.bak`, "utf8")));
+    } catch {
+      return { ...DEFAULT_DATA, savedConnections: [] };
+    }
+    // Restore the backup as the main file. The damaged file was already preserved, and is
+    // removed first so that #write does not copy it over the good backup.
+    try {
+      fs.rmSync(this.filePath, { force: true });
+      this.data = data;
+      this.#write();
+    } catch {
+      // The recovered settings still apply for this session.
+    }
+    return data;
+  }
+
+  #preserveDamaged() {
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      fs.copyFileSync(this.filePath, path.join(path.dirname(this.filePath), `settings.damaged-${stamp}.json`));
+    } catch {
+      // Nothing to preserve.
+    }
+  }
+
+  #normalize(parsed) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid settings.");
+    const current = { ...parsed };
+    delete current.deviceAliases;
+    const data = {
+      ...DEFAULT_DATA,
+      ...current,
+      autoReconnect: parsed.autoReconnect !== false,
+      chargingAnimation: parsed.chargingAnimation !== false,
+      savedConnections: Array.isArray(parsed.savedConnections)
+        ? parsed.savedConnections.map(normalizeConnection).filter(Boolean)
+        : [],
+      themePreference: normalizeThemePreference(parsed.themePreference),
+      languagePreference: normalizeLanguagePreference(parsed.languagePreference),
+    };
+    if (Object.hasOwn(parsed, "deviceAliases")) {
+      this.data = data;
+      this.#write();
+    }
+    return data;
+  }
+
+  // Atomic write: the new content goes to a temporary file that then replaces settings.json,
+  // so a crash or power loss mid-write never leaves a truncated file. The previous version
+  // is kept as settings.json.bak for recovery.
   #write() {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    fs.writeFileSync(this.filePath, `${JSON.stringify(this.data, null, 2)}\n`, "utf8");
+    const directory = path.dirname(this.filePath);
+    const temporaryPath = `${this.filePath}.tmp`;
+    fs.mkdirSync(directory, { recursive: true });
+    const descriptor = fs.openSync(temporaryPath, "w");
+    try {
+      fs.writeFileSync(descriptor, `${JSON.stringify(this.data, null, 2)}\n`, "utf8");
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    try {
+      fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
+    } catch {
+      // First write: there is no previous version yet.
+    }
+    try {
+      fs.renameSync(temporaryPath, this.filePath);
+    } catch {
+      // Another process (for example antivirus) may briefly lock the file on Windows.
+      fs.copyFileSync(temporaryPath, this.filePath);
+      fs.rmSync(temporaryPath, { force: true });
+    }
   }
 
   get() {

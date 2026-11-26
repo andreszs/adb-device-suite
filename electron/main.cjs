@@ -17,6 +17,11 @@ if (process.platform === "win32") {
   app.setAppUserModelId("com.andreszs.adbdevicesuite");
 }
 
+// Only one instance may run: two would poll ADB, reconnect devices and write settings.json
+// concurrently. A second launch focuses the existing window instead.
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
+
 const FALLBACK_POLL_INTERVAL_MS = 15_000;
 // Fallback change detection, used only while `adb track-devices` is not running.
 const DEVICE_PROBE_INTERVAL_MS = 5_000;
@@ -521,7 +526,17 @@ function registerIpc() {
   });
 }
 
-app.whenReady().then(() => {
+app.on("second-instance", () => {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (app.isReady() && store) createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+});
+
+if (hasInstanceLock) app.whenReady().then(() => {
   store = new Store(app.getPath("userData"));
   adbService = new AdbService(store.get().adbPath);
   // Background metadata refreshes publish their result through a normal tracked refresh.

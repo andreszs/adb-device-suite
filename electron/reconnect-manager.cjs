@@ -1,5 +1,30 @@
 const BACKOFF_MS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000];
 const MISSING_GRACE_MS = 8_000;
+// After this many failures in a row a device is most likely off or away; retry rarely so
+// stale saved connections do not keep ADB busy.
+const IDLE_AFTER_ATTEMPTS = 5;
+const IDLE_BACKOFF_MS = 5 * 60_000;
+// Automatic attempts run in parallel, so one unreachable device never delays another.
+const RECONNECT_CONCURRENCY = 4;
+const AUTO_CONNECT_TIMEOUT_MS = 6_000;
+
+function retryDelay(attempts) {
+  if (attempts >= IDLE_AFTER_ATTEMPTS) return IDLE_BACKOFF_MS;
+  return BACKOFF_MS[Math.min(attempts - 1, BACKOFF_MS.length - 1)];
+}
+
+async function runWithLimit(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function lane() {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return results;
+}
 
 function deviceLabel(device) {
   return device.deviceName || [device.manufacturer, device.model || device.device]
@@ -136,7 +161,7 @@ class ReconnectManager {
     };
   }
 
-  async #connectConnection(connection, snapshot) {
+  async #connectConnection(connection, snapshot, connectOptions = undefined) {
     const candidates = reconnectCandidates(connection, snapshot);
     if (!candidates.length) {
       throw new Error("The device is not currently advertised through mDNS and has no valid saved IP address.");
@@ -145,7 +170,9 @@ class ReconnectManager {
     const failures = [];
     for (const candidate of candidates) {
       try {
-        const result = await this.adbService.connect(candidate.endpoint);
+        const result = connectOptions
+          ? await this.adbService.connect(candidate.endpoint, connectOptions)
+          : await this.adbService.connect(candidate.endpoint);
         this.store.rememberConnection(candidate.endpoint, {
           label: connection.label,
           hardwareSerial: connection.hardwareSerial,
@@ -237,6 +264,7 @@ class ReconnectManager {
     }
 
     const settings = this.store.get();
+    const due = [];
     for (const connection of settings.savedConnections) {
       const state = this.#state(connection.id);
       const connectedDevice = wifiDevices.find((device) => deviceMatchesConnection(device, connection));
@@ -261,33 +289,42 @@ class ReconnectManager {
         continue;
       }
       if (now - state.missingSince < MISSING_GRACE_MS || now < state.nextAttemptAt) continue;
-
-      this.running = true;
-      this.#update(connection.id, { status: "reconnecting", lastError: null });
-      try {
-        await this.#connectConnection(connection, snapshot);
-        this.#update(connection.id, {
-          status: "connected",
-          attempts: 0,
-          missingSince: null,
-          nextAttemptAt: 0,
-          lastError: null,
-        });
-        return { reconnected: true, settingsChanged: true };
-      } catch (error) {
-        const attempts = state.attempts + 1;
-        this.#update(connection.id, {
-          status: !isTlsConnection(connection) && attempts >= 5 ? "needs-usb" : "waiting",
-          attempts,
-          nextAttemptAt: now + BACKOFF_MS[Math.min(attempts - 1, BACKOFF_MS.length - 1)],
-          lastError: error instanceof Error ? error.message : String(error),
-        });
-      } finally {
-        this.running = false;
-      }
+      due.push(connection);
     }
 
-    return { reconnected: false, settingsChanged };
+    if (!due.length) return { reconnected: false, settingsChanged };
+
+    this.running = true;
+    try {
+      const outcomes = await runWithLimit(due, RECONNECT_CONCURRENCY, async (connection) => {
+        const state = this.#state(connection.id);
+        this.#update(connection.id, { status: "reconnecting", lastError: null });
+        try {
+          await this.#connectConnection(connection, snapshot, { timeout: AUTO_CONNECT_TIMEOUT_MS });
+          this.#update(connection.id, {
+            status: "connected",
+            attempts: 0,
+            missingSince: null,
+            nextAttemptAt: 0,
+            lastError: null,
+          });
+          return true;
+        } catch (error) {
+          const attempts = state.attempts + 1;
+          this.#update(connection.id, {
+            status: !isTlsConnection(connection) && attempts >= IDLE_AFTER_ATTEMPTS ? "needs-usb" : "waiting",
+            attempts,
+            nextAttemptAt: Date.now() + retryDelay(attempts),
+            lastError: error instanceof Error ? error.message : String(error),
+          });
+          return false;
+        }
+      });
+      const reconnected = outcomes.some(Boolean);
+      return { reconnected, settingsChanged: settingsChanged || reconnected };
+    } finally {
+      this.running = false;
+    }
   }
 }
 
@@ -300,5 +337,6 @@ module.exports = {
   isTlsConnection,
   mdnsServiceNameFromSerial,
   reconnectCandidates,
+  retryDelay,
   serviceMatchesConnection,
 };

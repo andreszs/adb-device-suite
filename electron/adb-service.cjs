@@ -735,7 +735,7 @@ class AdbService {
 
   async connect(rawEndpoint, options = {}) {
     const endpoint = validateEndpoint(rawEndpoint);
-    const { stdout, stderr } = await this.run(["connect", endpoint], 15_000);
+    const { stdout, stderr } = await this.run(["connect", endpoint], options.timeout ?? 15_000);
     const output = stdout || stderr;
     if (/failed|cannot|unable|refused|timed out/i.test(output)) throw new Error(output);
     this.metadataCache.delete(endpoint);

@@ -62,3 +62,39 @@ test("charging animation defaults to enabled and persists its preference", () =>
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("writes are atomic and keep the previous version as a backup", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "adb-device-suite-store-"));
+  try {
+    const store = new Store(directory);
+    store.rememberConnection("192.168.1.2:5555", { label: "Phone" });
+    store.setThemePreference("dark");
+    const files = fs.readdirSync(directory).sort();
+    assert.deepEqual(files, ["settings.json", "settings.json.bak"]);
+    const backup = JSON.parse(fs.readFileSync(path.join(directory, "settings.json.bak"), "utf8"));
+    assert.equal(backup.themePreference, "light");
+    assert.equal(backup.savedConnections[0].label, "Phone");
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a damaged settings file is preserved and recovered from the backup", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "adb-device-suite-store-"));
+  try {
+    const store = new Store(directory);
+    store.rememberConnection("192.168.1.2:5555", { label: "Phone" });
+    store.setThemePreference("dark");
+    fs.writeFileSync(path.join(directory, "settings.json"), "{\"savedConnections\": [");
+
+    const recovered = new Store(directory).get();
+    assert.equal(recovered.savedConnections[0].label, "Phone");
+    assert.ok(fs.readdirSync(directory).some((file) => file.startsWith("settings.damaged-")));
+    const restored = JSON.parse(fs.readFileSync(path.join(directory, "settings.json"), "utf8"));
+    assert.equal(restored.savedConnections[0].label, "Phone");
+    const backup = JSON.parse(fs.readFileSync(path.join(directory, "settings.json.bak"), "utf8"));
+    assert.equal(backup.savedConnections[0].label, "Phone");
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

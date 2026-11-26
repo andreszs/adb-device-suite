@@ -4,6 +4,8 @@ All notable changes to ADB Device Suite will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-26
+
 ### Added
 
 - When a newer version is published, the app offers to update now and opens the Microsoft Store listing, where the Store installs it. The check also runs silently at startup and stays quiet when no update exists or the check fails.
@@ -12,7 +14,6 @@ All notable changes to ADB Device Suite will be documented in this file.
 
 - The status-bar update action is now "Update" and opens the Microsoft Store instead of a GitHub download page.
 - The release workflow publishes a source-only GitHub release whose tag must match `package.json`, instead of building installers that were never distributed.
-
 - The `adb devices` fallback probe now runs every five seconds and only while `adb track-devices` is unavailable, instead of every second.
 - Concurrent device snapshots and ADB discovery share one in-flight request, and actions no longer trigger a redundant renderer refresh.
 - Expired device metadata is shown from cache while it refreshes in the background, so a slow device no longer delays the whole device list.
@@ -22,6 +23,9 @@ All notable changes to ADB Device Suite will be documented in this file.
 ### Fixed
 
 - The device tracker restarts after a spawn error instead of stopping silently.
+- Settings are written atomically and the previous version is kept as `settings.json.bak`. A damaged settings file is set aside and recovered from the backup instead of silently resetting saved connections.
+- Only one instance of the application runs at a time; launching it again focuses the existing window.
+- Automatic reconnection tries saved devices in parallel with a shorter timeout, so an unreachable device no longer delays the others, and devices that keep failing are retried every five minutes instead of every minute.
 
 ## [0.1.6] - 2026-10-28
 
