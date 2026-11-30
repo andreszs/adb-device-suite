@@ -31,7 +31,11 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $expected."
             exit 1
           fi
+      # Versions before 0.2.0 open this release page from their update link, so it
+      # points users to the Microsoft Store, where the update is installed.
       - uses: softprops/action-gh-release@v2
         with:
+          body: |
+            **Install or update ADB Device Suite from the [Microsoft Store](https://apps.microsoft.com/detail/9NWW56PZ06CP).** This release contains the source code only.
           generate_release_notes: true
           make_latest: true
