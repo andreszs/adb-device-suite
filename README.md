@@ -81,7 +81,7 @@ Other useful commands:
 npm test        # parser and validation tests
 npm run build   # type-check and build the renderer
 npm run dist    # create a package for the current operating system
-npm run dist:store # create the Windows Store package
+npm run dist:store # create the Windows Store package in ../releases/adb-device-suite/<version>/
 ```
 
 ## How wireless connections work
@@ -101,7 +101,7 @@ npm run dist:store # create the Windows Store package
 
 ## Packaging and releases
 
-ADB Device Suite is distributed only through the [Microsoft Store](https://apps.microsoft.com/detail/9NWW56PZ06CP). Build the Store package with `npm run dist:store` and submit the resulting `.appx` through Partner Center. The package uses the identity reserved for ADB Device Suite, and Microsoft signs it during Store certification.
+ADB Device Suite is distributed only through the [Microsoft Store](https://apps.microsoft.com/detail/9NWW56PZ06CP). Build the Store package with `npm run dist:store`. It is placed in `releases/adb-device-suite/<version>/`, in the folder that contains the repository (set `RELEASES_DIR` to use another base folder). Submit that `.appx` through Partner Center. The package uses the identity reserved for ADB Device Suite, and Microsoft signs it during Store certification.
 
 Once a version is live in the Store, push its tag (for example `v0.1.6`, matching `package.json`). The release workflow runs the tests and publishes a GitHub release that contains only the source code. The in-app **Check for updates** action compares the installed version with that latest GitHub release and opens the Store listing when a newer version is available.
 

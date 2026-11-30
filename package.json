@@ -15,7 +15,7 @@
     "test": "node --test",
     "dist": "npm run build && electron-builder",
     "dist:win": "npm run build && electron-builder --win nsis",
-    "dist:store": "npm run build && electron-builder --win appx --x64 --publish never --config.directories.output=release-store",
+    "dist:store": "node scripts/dist-store.mjs",
     "dist:mac": "npm run build && electron-builder --mac dmg",
     "icons": "node scripts/generate-icons.mjs"
   },
